@@ -1,168 +1,74 @@
+"""Train the endstopping network (Figs 2b/c, 3, 5) and print the Fig 5b statistics.
+
+usage: python train.py [--out runs/default] [--set key=value ...]
 """
-Eğitim döngüsü.
-Rao & Ballard (1999), Methods - Simulations bölümü.
-
-Makale: "Level-1 basis vectors were learned first, followed by
-the level-2 basis vectors."
-
-İki aşamalı eğitim:
-  Faz 1: Level-1 U öğren (top-down feedback yok)
-  Faz 2: Level-1 U dondur, Level-2 U öğren
-"""
-
-import numpy as np
+import rb99  # noqa: F401  (pins BLAS threads)
+import argparse
 import os
-import pickle
-from network import HierarchicalNetwork
-from data import load_natural_images, preprocess_images, extract_training_patches
-import config
+import time
+import numpy as np
+
+from rb99.config import Config
+from rb99.data import ImageSet
+from rb99.model import RaoBallard99
+from rb99.experiments import endstopping_summary
 
 
-def train(image_dir="images", num_epochs=None, patches_per_epoch=None,
-          activation=None, prior=None, use_gaussian_window=True,
-          save_dir="checkpoints", seed=42):
-    """İki aşamalı eğitim fonksiyonu.
-
-    Faz 1: Level-1 baz vektörlerini öğren (top-down yok)
-    Faz 2: Level-2 baz vektörlerini öğren (Level-1 dondurulmuş)
-    """
-    if num_epochs is None:
-        num_epochs = config.NUM_TRAINING_EPOCHS
-    if patches_per_epoch is None:
-        patches_per_epoch = config.PATCHES_PER_EPOCH
-    if activation is None:
-        activation = config.ACTIVATION
-    if prior is None:
-        prior = config.PRIOR
-
-    network = HierarchicalNetwork(activation=activation, prior=prior, seed=seed)
-
-    images = load_natural_images(image_dir)
-    filtered_images = preprocess_images(images)
-    rng = np.random.RandomState(seed)
-
-    # Eğitimi 2 faza böl
-    phase1_epochs = int(num_epochs * 0.6)  # %60 Level-1
-    phase2_epochs = num_epochs - phase1_epochs  # %40 Level-2
-
-    loss_history = []
-
-    # ========================================
-    # FAZ 1: Level-1 U öğren (feedback yok)
-    # ========================================
-    print("=" * 60)
-    print(f"FAZ 1: Level-1 eğitimi ({phase1_epochs} epoch, feedback yok)")
-    print(f"Aktivasyon: {activation}, Prior: {prior}")
-    print("-" * 60)
-
-    network.k2 = config.K2_INIT
-    network.train_step_count = 0
-
-    for epoch in range(phase1_epochs):
-        training_samples = extract_training_patches(
-            filtered_images, patches_per_epoch,
-            use_gaussian_window=use_gaussian_window, rng=rng
-        )
-
-        epoch_loss = 0.0
-        for sample in training_samples:
-            input_patches = list(sample)
-            network.train_step_l1(input_patches)
-
-            total_error = 0.0
-            for i, module in enumerate(network.level1_modules):
-                error = module.compute_error(input_patches[i])
-                total_error += np.sum(error ** 2)
-            epoch_loss += total_error
-
-        avg_loss = epoch_loss / len(training_samples)
-        loss_history.append(avg_loss)
-
-        if (epoch + 1) % 10 == 0:
-            print(f"  Epoch {epoch + 1:4d}/{phase1_epochs} | "
-                  f"Kayıp: {avg_loss:.6f} | k2: {network.k2:.6f}")
-
-    print(f"Faz 1 tamamlandı. Son kayıp: {loss_history[-1]:.6f}")
-
-    # ========================================
-    # FAZ 2: Level-2 U öğren (Level-1 dondurulmuş)
-    # ========================================
-    print("\n" + "=" * 60)
-    print(f"FAZ 2: Level-2 eğitimi ({phase2_epochs} epoch, Level-1 dondurulmuş)")
-    print("-" * 60)
-
-    # k2'yi sıfırla (Faz 2 için yeni başlangıç)
-    network.k2 = config.K2_INIT
-    network.train_step_count = 0
-
-    for epoch in range(phase2_epochs):
-        training_samples = extract_training_patches(
-            filtered_images, patches_per_epoch,
-            use_gaussian_window=use_gaussian_window, rng=rng
-        )
-
-        epoch_loss = 0.0
-        for sample in training_samples:
-            input_patches = list(sample)
-            network.train_step_l2(input_patches)
-
-            total_error = 0.0
-            for i, module in enumerate(network.level1_modules):
-                error = module.compute_error(input_patches[i])
-                total_error += np.sum(error ** 2)
-            epoch_loss += total_error
-
-        avg_loss = epoch_loss / len(training_samples)
-        loss_history.append(avg_loss)
-
-        if (epoch + 1) % 10 == 0:
-            print(f"  Epoch {epoch + 1:4d}/{phase2_epochs} | "
-                  f"Kayıp: {avg_loss:.6f} | k2: {network.k2:.6f}")
-
-    print(f"Faz 2 tamamlandı. Son kayıp: {loss_history[-1]:.6f}")
-    print("-" * 60)
-    print("Eğitim tamamlandı!")
-
-    if save_dir:
-        os.makedirs(save_dir, exist_ok=True)
-        save_path = os.path.join(save_dir, f"network_{activation}_{prior}.pkl")
-        save_network(network, save_path)
-        print(f"Ağ kaydedildi: {save_path}")
-
-    return network, loss_history
+def parse_overrides(cfg, items):
+    for it in items or []:
+        k, v = it.split("=", 1)
+        cur = getattr(cfg, k)
+        if isinstance(cur, tuple):
+            v = tuple(int(x) for x in v.split(","))
+        elif isinstance(cur, bool):
+            v = v.lower() in ("1", "true", "yes")
+        else:
+            v = type(cur)(v)
+        setattr(cfg, k, v)
+    return cfg
 
 
-def save_network(network, path):
-    """Ağı dosyaya kaydet."""
-    state = {
-        'level1_U': [m.U.copy() for m in network.level1_modules],
-        'level2_U': network.level2_module.U.copy(),
-        'k2': network.k2,
-        'train_step_count': network.train_step_count,
-        'activation': network.activation,
-        'prior': network.prior,
-    }
-    with open(path, 'wb') as f:
-        pickle.dump(state, f)
+def train(cfg, verbose=True):
+    rng = np.random.default_rng(cfg.seed)
+    ims = ImageSet(cfg)
+    model = RaoBallard99(cfg, rng)
+    t0 = time.time()
+    for _ in range(cfg.l1_pretrain):
+        model.learn(ims.sample(rng), level2=False)
+    if cfg.l1_pretrain:
+        model.k2, model.n_seen = cfg.k2_init, 0
+    err1 = err2 = 0.0
+    for t in range(cfg.n_train):
+        inputs = ims.sample(rng)
+        out = model.learn(inputs)
+        e1 = sum(np.sum((I - U @ out["r"][m * cfg.n1:(m + 1) * cfg.n1]) ** 2)
+                 for m, (I, U) in enumerate(zip(inputs, model.U)))
+        err1 = 0.99 * err1 + 0.01 * e1 / sum(np.sum(I ** 2) for I in inputs)
+        err2 = 0.99 * err2 + 0.01 * np.sum(out["err"] ** 2) / max(np.sum(out["r"] ** 2), 1e-12)
+        if verbose and (t + 1) % 2000 == 0:
+            print(f"  {t+1:6d}  k2={model.k2:.4f}  relErr L1={err1:.3f}  L2={err2:.3f}  "
+                  f"|U|={np.mean([np.linalg.norm(U, axis=0).mean() for U in model.U]):.2f}  "
+                  f"|Uh|={np.linalg.norm(model.Uh, axis=0).mean():.3f}  ({time.time()-t0:.0f}s)")
+    return model, ims
 
 
-def load_network(path):
-    """Kaydedilmiş ağı yükle."""
-    with open(path, 'rb') as f:
-        state = pickle.load(f)
-
-    network = HierarchicalNetwork(
-        activation=state['activation'],
-        prior=state['prior']
-    )
-    for i, U in enumerate(state['level1_U']):
-        network.level1_modules[i].U = U
-    network.level2_module.U = state['level2_U']
-    network.k2 = state['k2']
-    network.train_step_count = state['train_step_count']
-
-    return network
+def report(res):
+    print(f"endstopped (>50%) with FB: {res['n_endstopped_fb']}/32 (paper 28/32)")
+    print(f"endstopped without FB:     {res['n_endstopped_nofb']}/32 (paper 5/32)")
+    print(f"reduction: {res['reduction_pct']:.0f}% (paper 82%)")
+    print(f"hist FB   : {res['hist_fb'].tolist()}   (paper [0,0,0,1,1,2,6,11,6,4,1])")
+    print(f"hist noFB : {res['hist_nofb'].tolist()}   (paper [11,5,2,3,2,4,2,0,2,0,1])")
+    print(f"mean optimal bar length (endstopped units): {res['mean_opt_len']:.2f} px (paper ~4.5)")
 
 
 if __name__ == "__main__":
-    network, loss_history = train()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="runs/default")
+    ap.add_argument("--set", nargs="*")
+    a = ap.parse_args()
+    cfg = parse_overrides(Config(), a.set)
+    os.makedirs(a.out, exist_ok=True)
+    cfg.to_json(os.path.join(a.out, "config.json"))
+    model, ims = train(cfg)
+    model.save(os.path.join(a.out, "model.npz"))
+    report(endstopping_summary(model, ims, cfg))

@@ -1,5 +1,13 @@
 __pycache__/
 *.pyc
-.claude/
-*.log
+
+# Veri: indirilir ya da üretilir (README > Kurulum)
+data/*.mat
+data/photos.npz
+
+# Makalenin PDF'i telif nedeniyle depoya konmaz
 Rao_99.pdf
+
+# Araç çıktıları
+graphify-out/
+.claude/

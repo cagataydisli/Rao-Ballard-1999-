@@ -1,0 +1,1 @@
+{"sigma2_l2":[1.0,10.0],"input_std":[0.25,0.5,1.0,2.0,4.0],"window_sigma":[3.0,4.0],"dog_surround":[1.6,2.0],"tie_U":[false,true],"n_train":[12000]}

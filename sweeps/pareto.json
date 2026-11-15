@@ -1,0 +1,1 @@
+{"dog_center":[1.5,2.0,2.5],"dog_surround":[30.0],"window_sigma":[3.0,4.0],"input_std":[0.5,1.0,2.0],"n_train":[5000],"seed":[0,1,2]}

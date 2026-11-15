@@ -1,0 +1,1 @@
+{"input_std":[0.25,0.4],"window_sigma":[3.0],"tie_U":[false],"init_std":[0.1],"n_train":[2000,5000],"seed":[0,1,2,3,4]}

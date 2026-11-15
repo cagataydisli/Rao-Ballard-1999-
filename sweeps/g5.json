@@ -1,0 +1,1 @@
+{"prior1":["gaussian","kurtotic"],"prior2":["kurtotic"],"input_std":[0.5,1.0,2.0,4.0,8.0,16.0],"sigma2_l2":[1.0,10.0],"tie_U":[true],"window_sigma":[4.0],"n_train":[6000]}
